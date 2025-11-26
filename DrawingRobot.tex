@@ -1,0 +1,417 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=black, urlcolor=blue, citecolor=black}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{subcaption}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\makeatletter
+\newcommand{\newlineauthors}{%
+  \end{@IEEEauthorhalign}\hfill\mbox{}\par
+  \mbox{}\hfill\begin{@IEEEauthorhalign}
+}
+\makeatother
+
+\begin{document}
+
+\title{Planar Writer: Trajectory Planning and Execution for a 3-DOF Planar Manipulator}
+
+\author{
+    \IEEEauthorblockN{1\textsuperscript{st} Chirayu Nilesh Chaudhari}
+    \IEEEauthorblockA{\textit{Department of Artificial Intelligence} \\
+    \textit{Amrita Vishwa Vidyapeetham} \\
+    Bengaluru, India \\
+    bl.ai.u4aid24017@bl.students.amrita.edu}
+    \and
+    \IEEEauthorblockN{2\textsuperscript{nd} Manasvini Kandikonda}
+    \IEEEauthorblockA{\textit{Department of Artificial Intelligence} \\
+    \textit{Amrita Vishwa Vidyapeetham} \\
+    Bengaluru, India \\
+    bl.ai.u4aid24042@bl.students.amrita.edu}
+    \and
+    \IEEEauthorblockN{3\textsuperscript{rd} Janya Billa}
+    \IEEEauthorblockA{\textit{Department of Artificial Intelligence} \\
+    \textit{Amrita Vishwa Vidyapeetham} \\
+    Bengaluru, India \\
+    bl.ai.u4aid24029@bl.students.amrita.edu}
+    \newlineauthors
+    \IEEEauthorblockN{4\textsuperscript{th} AniruddhRaam Srinivasan}
+    \IEEEauthorblockA{\textit{Department of Artificial Intelligence} \\
+    \textit{Amrita Vishwa Vidyapeetham} \\
+    Bengaluru, India \\
+    bl.ai.u4aid24006@bl.students.amrita.edu}
+    \and
+    \IEEEauthorblockN{5\textsuperscript{th} Dr. D N Kiran Pandiri}
+    \IEEEauthorblockA{\textit{Department of Artificial Intelligence} \\
+    \textit{Amrita Vishwa Vidyapeetham} \\
+    Bengaluru, India \\
+    p\_kiran@blr.amrita.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+This paper presents the design, implementation, and analysis of a comprehensive simulation framework for a 3-Degrees-of-Freedom (DoF) planar robot arm capable of handwriting (mixed-case text and punctuation) and geometric plotting. Built on the PyBullet physics engine, the system integrates a custom analytical Inverse Kinematics (IK) solver with a vector-based stroke engine and resampling pipeline. The framework addresses discrete path sampling, kinematic singularity management, and real-time parameter tuning. A multi-threaded architecture decouples the physics simulation loop from a Tkinter-based Graphical User Interface (GUI), permitting live adjustment of PID gains, drawing size, letter spacing, and a configurable whitespace parameter (`--space-factor`) without restarting the simulator. The system supports three operational modes: a kinematic dry-run (fast IK-only verification), a Matplotlib preview animation, and a full physics simulation with trajectory export (SVG/JSON/PNG) for downstream hardware or visualization. Experimental results characterize the velocity vs. fidelity trade-offs and demonstrate practical strategies (clearance shifting and settling budgets) to keep generated trajectories physically executable.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Inverse Kinematics, Planar Manipulator, PyBullet, Stroke Engine, Trajectory Planning, Robotics Simulation, PID Control.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{R}{obotic} manipulators are ubiquitous in modern automation, performing tasks ranging from high-speed pick-and-place operations to precision welding and assembly. Among these, the planar articulated arm (SCARA or 2-link revolute configurations) represents a fundamental class of manipulators used extensively for plotting, writing, and 2D assembly tasks.
+
+The development of control algorithms for such manipulators often requires rigorous validation to ensure kinematic reachability and singularity avoidance before deployment on physical hardware. While generic simulation tools exist, there is a distinct need for lightweight, purpose-built frameworks that bridge the gap between abstract path planning (converting text to coordinates) and physics-based execution (motor torque and dynamics).
+
+This project addresses this need by developing a robust simulation environment for a 3-DOF planar arm (RR-P configuration). The primary objectives of this work are:
+\begin{enumerate}
+    \item To implement a mathematically rigorous analytical IK solver for a 2-link chain.
+    \item To develop a scalable ``font engine'' capable of synthesizing handwriting strokes from ASCII strings.
+    \item To create a user-friendly interface for real-time parameter tuning, facilitating the study of control dynamics.
+    \item To provide data export capabilities that allow the simulation to serve as a trajectory generator for physical hardware.
+\end{enumerate}
+
+The remainder of this paper is organized as follows: Section II details the system architecture. Section III, the core of this report, elaborates on the mathematical and algorithmic implementation. Section IV describes the interface features. Section V discusses the results, and Section VI concludes with future research directions.
+
+\section{System Architecture}
+
+The simulation framework is constructed using Python 3, leveraging \textbf{PyBullet} for the physics layer and \textbf{Tkinter} for the control layer. The architecture adheres to a Controller-Worker pattern to ensure thread safety and interface responsiveness.
+
+\subsection{Data Flow Pipeline}
+The system operates through a sequential pipeline:
+\begin{itemize}
+    \item \textbf{Input Layer:} Accepts high-level commands (e.g., string ``HELLO'', shape ``Hexagon'') and configuration parameters via CLI or GUI.
+    \item \textbf{Trajectory Layer:} Decomposes abstract inputs into a sequence of Cartesian waypoints $(x, y, z_{pen})$.
+    \item \textbf{Kinematic Layer:} An analytical solver converts Cartesian coordinates into joint space configurations $(\theta_1, \theta_2)$.
+    \item \textbf{Physics Layer:} The PyBullet engine applies position control to the simulated servo motors to track the joint targets.
+    \item \textbf{Visualization/Export Layer:} The resulting path is rendered in 3D, plotted in 2D for preview, or serialized to disk.
+\end{itemize}
+
+\section{Implementation Methodology}
+
+This section provides a detailed breakdown of the robot modeling, kinematic derivation, path planning algorithms, and control logic.
+
+\subsection{Robot Modeling (URDF)}
+The manipulator is defined using the Unified Robot Description Format (URDF). The morphology is an \textbf{RR-P} (Revolute-Revolute-Prismatic) configuration, designed to operate on a 2D plane with a lifting mechanism for the end-effector.
+
+The kinematic chain consists of:
+\begin{itemize}
+    \item \textbf{Base Link:} Fixed to the world frame at $(0,0,0)$.
+    \item \textbf{Link 1 (Upper Arm):} Connected to the base via a revolute joint (Joint 1) rotating around the Z-axis. Length $L_1 = 1.5$ units.
+    \item \textbf{Link 2 (Forearm):} Connected to Link 1 via a revolute joint (Joint 2) rotating around the Z-axis. Length $L_2 = 1.5$ units.
+    \item \textbf{End-Effector (Pen):} Connected to Link 2 via a prismatic joint (Joint 3). This joint translates along the Z-axis, enabling the ``Pen Up'' and ``Pen Down'' states required for discontinuous writing.
+\end{itemize}
+
+\subsection{Kinematic Analysis}
+The fundamental movement logic relies on kinematics—the geometry of motion. We employ an analytical approach rather than numerical Jacobian iteration to ensure exact solutions and lower computational overhead.
+
+\subsubsection{Forward Kinematics (FK)}
+FK is utilized primarily in the ``Dry Run'' mode to verify the robot's pose without invoking the physics engine. Given joint angles $\theta_1$ and $\theta_2$, the end-effector position $(x, y)$ relative to the base is calculated as:
+\begin{align}
+    x &= L_1 \cos(\theta_1) + L_2 \cos(\theta_1 + \theta_2) \label{eq:fk_x} \\
+    y &= L_1 \sin(\theta_1) + L_2 \sin(\theta_1 + \theta_2) \label{eq:fk_y}
+\end{align}
+where $\theta_1$ is the shoulder angle relative to the X-axis, and $\theta_2$ is the elbow angle relative to Link 1.
+
+\subsubsection{Inverse Kinematics (IK)}
+The critical component of the simulation is the IK solver, which computes the required joint angles to reach a target coordinate $(x, y)$. Using the geometric Law of Cosines on the triangle formed by the origin, the elbow, and the end-effector, we first determine the elbow angle $\theta_2$:
+
+\begin{equation}
+    \cos(\theta_2) = \frac{x^2 + y^2 - L_1^2 - L_2^2}{2 L_1 L_2} \label{eq:cos_theta2}
+\end{equation}
+
+If the magnitude of the right-hand side of \eqref{eq:cos_theta2} exceeds 1, the target point is outside the robot's workspace, and the system raises a reachability exception. Otherwise, there are two solutions for $\theta_2$ (Elbow-Up and Elbow-Down):
+
+\begin{equation}
+    \sin(\theta_2) = \pm \sqrt{1 - \cos^2(\theta_2)}
+\end{equation}
+\begin{equation}
+    \theta_2 = \text{atan2}(\sin(\theta_2), \cos(\theta_2))
+\end{equation}
+
+Once $\theta_2$ is known, we solve for the shoulder angle $\theta_1$. Let $\alpha = \text{atan2}(y, x)$ be the angle of the vector to the end-effector. Let $\beta$ be the angle offset caused by Link 2:
+
+\begin{equation}
+    \theta_1 = \alpha - \text{atan2}(k_2, k_1)
+\end{equation}
+where $k_1 = L_1 + L_2 \cos(\theta_2)$ and $k_2 = L_2 \sin(\theta_2)$.
+
+Our implementation includes a heuristic strategy parameter to select between the Elbow-Up and Elbow-Down configurations. By default, a `closest' strategy is used, which selects the solution that minimizes joint travel from the previous configuration, ensuring smooth motion.
+
+\subsubsection{Workspace Constraints and Singularity Handling}
+The workspace of the 2-link arm is an annulus (ring) defined by:
+\begin{equation}
+    |L_1 - L_2| \le \sqrt{x^2 + y^2} \le |L_1 + L_2|
+\end{equation}
+Since $L_1 = L_2$, the inner radius is 0 (the base itself). However, kinematic singularities occur at the boundaries (full extension and folding).
+
+To mitigate collision with the base, the system implements a **Clearance Shift Algorithm**. Before execution, the entire trajectory is analyzed. If any point $P_i$ falls within a critical radius $R_{clearance}$ from the base, a displacement vector $\vec{v}$ is calculated:
+\begin{equation}
+    \vec{v} = (R_{clearance} - d_{min}) \cdot \frac{\vec{P}_{center}}{\|\vec{P}_{center}\|}
+\end{equation}
+This vector shifts the entire path away from the singularity zone automatically.
+
+\subsubsection{IK Solution Selection Strategies}
+
+When solving the two-link inverse kinematics there are two algebraic solutions for the elbow angle (commonly called ``elbow-up'' and ``elbow-down''). These arise because the Law of Cosines gives
+\begin{equation}
+    \cos(\theta_2) = \frac{x^2 + y^2 - L_1^2 - L_2^2}{2 L_1 L_2},
+\end{equation}
+and therefore
+\begin{equation}
+    \sin(\theta_2) = \pm\sqrt{1 - \cos^2(\theta_2)}.
+\end{equation}
+For each choice of the sign of $\sin(\theta_2)$ we obtain a corresponding shoulder angle
+\begin{equation}
+    	heta_1 = \mathrm{atan2}(y, x) - \mathrm{atan2}(k_2, k_1),
+\end{equation}
+where $k_1 = L_1 + L_2\cos(\theta_2)$ and $k_2 = L_2\sin(\theta_2)$. In practice the solver therefore computes two candidate pairs $(\theta_1^{(\pm)},\theta_2^{(\pm)})$ corresponding to the $\pm$ choice above.
+
+Two pragmatic selection strategies are implemented and used in the codebase:
+
+\paragraph{Hemisphere (Elbow-orientation) Rule}
+This rule picks the candidate that places the elbow in a consistent half-plane (hemisphere) relative to the base or relative to the target direction. Concretely, for each candidate we can compute the elbow Cartesian coordinates
+\begin{equation}
+    (x_e, y_e) = (L_1\cos(\theta_1),\; L_1\sin(\theta_1)).
+\end{equation}
+The hemisphere rule selects the candidate for which $y_e$ has the preferred sign (e.g. $y_e\ge 0$ for ``elbow-up''). This yields a predictable, non-flipping elbow orientation across a sequence of strokes and is especially useful when the visual continuity of the arm (or collision-avoidance) is important.
+
+\paragraph{Closest (Continuity) Rule}
+This rule selects the candidate that minimizes the joint-space change from the previous configuration. Let the previous angles be $(\theta_1^{prev},\theta_2^{prev})$ and a candidate be $(\theta_1^c,\theta_2^c)$. The continuity metric is
+\begin{equation}
+    D_c = |\mathrm{unwrap}(\theta_1^c - \theta_1^{prev})| + |\mathrm{unwrap}(\theta_2^c - \theta_2^{prev})|,
+\end{equation}
+and the candidate with smaller $D_c$ is chosen. The \texttt{unwrap} operation (implemented in the code) ensures angle differences are evaluated in the minimal rotational sense (e.g. $\pm\pi$ wrapping). The ``closest'' rule reduces large joint flips and generally produces smoother motion during continuous drawing.
+
+\paragraph{When to use which}
+- Use \textbf{hemisphere} when a consistent elbow orientation is required across disjoint strokes or when you want the elbow to avoid crossing over the manipulator base. This is helpful for predictable visuals and to reduce the chance of self-collision when strokes are spatially separated.
+- Use \textbf{closest} (the default in our interactive runs) when drawing continuous paths or long connected strokes: it minimizes joint motion between waypoints and reduces abrupt flips that cause large movements and visual artifacts.
+
+In our implementation a short pipeline computes both candidates, evaluates the selection rule (hemisphere or closest), and then applies an \texttt{unwrap} step to preserve continuity before commanding the motors. Pseudocode:
+\begin{verbatim}
+candidates = solve_two_link_IK(x, y)  # returns two (t1,t2) pairs
+if strategy == 'hemisphere':
+    pick candidate whose elbow y_e has preferred sign
+elif strategy == 'closest':
+    pick candidate minimizing |delta_t1| + |delta_t2|
+final = unwrap_angles(chosen_candidate, previous_angles)
+\end{verbatim}
+
+Practically, we often choose \texttt{hemisphere} for the initial approach to a disconnected stroke (to set a stable elbow orientation) and then switch to \texttt{closest} (or maintain continuity via unwrapping) while following the dense resampled path.
+
+\subsection{Trajectory Generation}
+Unlike raster-based approaches, this project implements a vector-based stroke engine to ensure scalability without pixelation.
+
+\subsubsection{The Letter Catalog}
+A dictionary structure maps ASCII characters ('A'-'Z') to a list of geometric strokes. Each stroke is defined as a sequence of normalized coordinates $[0, 1]$.
+For example, the letter 'L' is defined as:
+\begin{itemize}
+    \item Stroke 1: Vertical line $[(0,0) \to (0,1)]$
+    \item Stroke 2: Horizontal line $[(0,0) \to (0.6,0)]$
+\end{itemize}
+
+In the current implementation the catalog is extended to support mixed-case input: a programmatic routine generates lowercase glyphs by scaling and vertically offsetting the uppercase shapes, and a small set of punctuation marks (.,!?) is provided. Inter-word whitespace is controlled by a tunable parameter (`--space-factor`) that defines whitespace width relative to letter width; this allows compact or expanded spacing without redefining glyph geometry. Note that the lowercase glyphs are derived from scaled uppercase forms (fast and compact) — a future enhancement is to provide handcrafted lowercase strokes for better typographic fidelity (especially descenders like g, y, j, p, q).
+
+\subsubsection{Path Resampling}
+Raw geometric definitions often contain sparse vertices (e.g., a line has only a start and end point). If passed directly to the controller, the robot would accelerate to the end point immediately. To ensure constant velocity and smooth drawing, we implement a linear interpolation resampling algorithm.
+
+\begin{figure}[htbp]
+\centerline{\fbox{\parbox{0.4\textwidth}{\centering \vspace{1cm} Algorithm 1: Path Resampling Logic \vspace{1cm}}}}
+\caption{Pseudocode logic for the resampling algorithm used to densify trajectory points.}
+\label{alg:resample}
+\end{figure}
+
+The algorithm iterates through stroke segments and injects intermediate waypoints at a fixed Euclidean distance $\delta$ (determined by the \texttt{--letter-step} parameter). This discretizes the path into uniform time-steps for the physics engine.
+
+\subsection{Dynamic Workspace Scaling (Auto-Fit)}
+To address the physical reach limitations ($R_{max} = 3.0$), the framework implements an automated scaling algorithm. Before execution, the system computes the bounding box $(W_{req}, H_{req})$ of the requested text trajectory. A scaling factor $S$ is computed by comparing these dimensions against a defined safe workspace rectangle ($W_{safe} \times H_{safe}$):
+\begin{equation}
+    S = \min\left(\frac{W_{safe}}{W_{req}}, \frac{H_{safe}}{H_{req}}, 1.0\right)
+\end{equation}
+If $S < 1.0$, all waypoint coordinates are scaled by $S$ relative to the geometric center, ensuring the trajectory fits entirely within the manipulator's reach without user manual calculation.
+
+\subsection{Control System and Physics Interface}
+The transition from mathematical coordinates to physics-based movement is handled in the simulation loop within \texttt{main.py}.
+
+\subsubsection{Discrete Control Loop}
+The simulation operates in discrete time steps of $\Delta t = 1/240$ seconds. The control logic utilizes a `move\_arm\_to` function that employs PyBullet's built-in Position Control:
+
+\begin{algorithmic}
+\STATE \textbf{Input:} $\theta_{target}$
+\STATE Set joint motor target to $\theta_{target}$
+\STATE Set $steps = 0$
+\WHILE{$error > tolerance$ AND $steps < max\_settle$}
+    \STATE \texttt{p.stepSimulation()}
+    \STATE Update $current\_theta$
+    \STATE $steps \leftarrow steps + 1$
+\ENDWHILE
+\end{algorithmic}
+
+This ``settling loop'' is crucial. It ensures the arm physically reaches the target coordinate (overcoming inertia and damping) before the planner issues the next command. The \texttt{--max-settle-steps} parameter allows the user to tune the trade-off between drawing speed and accuracy.
+
+\subsubsection{Dynamic Parameter Tuning}
+The system exposes critical PID and physics parameters to the user:
+\begin{itemize}
+    \item \textbf{Max Velocity:} Limits the angular velocity of the joints ($\omega_{max}$). Lower values yield smoother curves but increase execution time.
+    \item \textbf{Position Gain:} Effectively the $K_p$ term of the PID controller. High gain results in stiffer control but may introduce oscillation (jitter) at the end-effector.
+    
+\end{itemize}
+
+\subsubsection{Visual Rendering and Style Logic}
+To decouple physical dynamics from visual feedback, the simulation implements a stylized rendering layer.
+\begin{itemize}
+    \item \textbf{Z-Levitation:} Native PyBullet debug lines drawn at $z=0$ suffer from Z-fighting (visual flickering against the ground plane). The system applies a vertical offset $z_{bias} = 0.03$ units, causing the ``ink'' to levitate slightly above the surface for clear visibility.
+    \item \textbf{Stroke Styling:} Variable pen widths are mapped to the physics engine's line renderer. Dashed lines are simulated via a temporal gating function:
+    \begin{equation}
+        Vis(t) = \begin{cases} 
+        1 & \text{if } (t \cdot \lambda) \pmod 2 < 1 \\
+        0 & \text{otherwise}
+        \end{cases}
+    \end{equation}
+    where $\lambda$ controls the strobe frequency, creating a dotted effect during robot motion.
+\end{itemize}
+\subsection{Extended Character Support for Mixed-Case Writing}
+\label{subsec:extended_chars}
+
+To enhance the system's capabilities beyond uppercase letters and basic shapes, we implemented comprehensive support for lowercase letters and punctuation marks. This extension enables the robotic arm to write natural language text with proper mixed-case formatting and sentence structure.
+
+\subsubsection{Lowercase Letter Implementation}
+
+The lowercase alphabet (a-z) was added to the existing character catalog with careful attention to proportional scaling and typographic features. Lowercase letters are rendered at 85\% scale relative to uppercase characters, with specialized handling for ascenders and descenders:
+
+\begin{itemize}
+    \item \textbf{Ascenders}: Letters like `b', `d', `h' extend to 75\% of uppercase height
+    \item \textbf{Descenders}: Letters like `g', `j', `p', `q', `y' extend below the baseline
+    \item \textbf{Proportional Scaling}: Maintains visual harmony while ensuring kinematic feasibility
+\end{itemize}
+
+\subsubsection{Punctuation Integration}
+
+Essential punctuation marks were implemented to support natural language writing:
+\begin{itemize}
+    \item \textbf{Basic punctuation}: Period (.), comma (,), exclamation (!), question (?)
+    \item \textbf{Quotation marks}: Apostrophe ('), double quotes (")
+    \item \textbf{Advanced punctuation}: Colon (:), semicolon (;), hyphen (-)
+\end{itemize}
+
+Punctuation marks are rendered at 60\% scale for visual balance and proper spacing relative to adjacent characters.
+
+\subsubsection{Character Processing Pipeline}
+
+The extended system processes mixed-case text through an intelligent pipeline that applies character-type specific scaling and spacing:
+
+\begin{verbatim}
+for character in input_text:
+    if character == ' ': 
+        apply_space_spacing()
+    elif character in punctuation:
+        apply_punctuation_scaling(0.6)
+    elif character.islower():
+        apply_lowercase_scaling(0.85) 
+    else:
+        apply_uppercase_scaling(1.0)
+\end{verbatim}
+
+This architecture maintains backward compatibility with existing uppercase functionality while adding 36 new characters (26 lowercase + 10 punctuation) to the system's writing capabilities.
+
+\section{Features and Interface Design}
+The system provides three distinct interfaces, catering to automated testing, visual validation, and interactive experimentation.
+
+\subsection{Command Line Interface (CLI)}
+The CLI is implemented using the \texttt{argparse} library, exposing over 20 configurable parameters. This allows for batch processing and repeatable experiments. Key flags include:
+\begin{itemize}
+    \item \texttt{--dry-run}: Bypasses the physics engine entirely, performing only IK calculations and outputting the trajectory data. This is computationally efficient for verifying reachability.
+    \item \texttt{--preview}: Invokes Matplotlib to generate a 2D animation of the stroke path before simulation, allowing for quick visual debugging of geometry.
+    \item \texttt{--output-file}: Serializes the executed path to JSON (raw data), SVG (vector graphics), or PNG.
+        \item \texttt{--space-factor}: A new CLI flag that controls the relative width of whitespace between words (1.0 equals a single letter width). This parameter allows command-line runs to match GUI spacing behavior without starting the full interface.
+    \item \texttt{--auto-fit}: Enables the dynamic scaling logic to automatically resize text that exceeds the workspace limits.
+    \item \texttt{--pen-width} \& \texttt{--line-style}: Controls the visual thickness of the stroke and toggles between \texttt{solid} or \texttt{dashed} rendering modes.
+\end{itemize}
+
+\subsection{Graphical User Interface (GUI)}
+A significant contribution of this work is the multi-threaded GUI implementation. Running a GUI event loop (\texttt{root.mainloop}) and a physics loop simultaneously requires concurrency handling to prevent the interface from freezing.
+
+\subsubsection{Concurrency Architecture}
+We implemented a \textbf{Shared State} pattern protected by a thread lock (Mutex).
+\begin{itemize}
+    \item \textbf{Main Thread:} Renders the Tkinter GUI and handles user input.
+    \item \textbf{Worker Thread:} Executes the PyBullet simulation loop.
+\end{itemize}
+
+When the user triggers an update, the Main Thread updates a \texttt{config} dictionary and sets a dirty flag. The Worker Thread checks this flag at the start of every movement cycle. If detected, it triggers a **Soft Reset**:
+\begin{enumerate}
+    \item The arm lifts the pen immediately.
+    \item The debug lines in the environment are cleared.
+    \item The path generator is re-run with new parameters.
+    \item The robot moves to the new start position without restarting the application.
+\end{enumerate}
+
+\section{Results and Discussion}
+
+\subsection{Performance Analysis}
+Experiments were conducted to evaluate the relationship between simulation velocity and drawing fidelity.
+
+\subsubsection{Velocity vs. Accuracy}
+We observed a non-linear relationship between the \texttt{--max-velocity} parameter and path accuracy.
+\begin{itemize}
+    \item \textbf{High Velocity ($> 4.0$ rad/s):} Resulted in ``corner cutting.'' Due to the inertia modeled by the physics engine and the discrete time-stepping, the arm would overshoot or smooth out sharp vertices (e.g., the apex of the letter 'A').
+    \item \textbf{Low Velocity ($< 2.0$ rad/s):} Produced high-fidelity handwriting that closely matched the input vector strokes, though at the cost of significantly increased simulation time.
+\end{itemize}
+
+\subsection{Reachability Validation}
+The analytical IK solver successfully identified unreachable regions. When a user requested a word size that extended the trajectory beyond $r = 3.0$ units, the system correctly raised a \texttt{ValueError} exception, preventing the physics engine from entering an unstable state.
+
+The Clearance Shift algorithm proved effective in preventing self-collisions. By automatically shifting text away from the base origin, it ensured that the IK solutions remained valid without manual intervention from the user.
+
+\subsection{Export Capabilities}
+The SVG export feature was validated by opening the generated files in standard vector graphics software. The paths generated by the simulation were found to be topologically identical to the input strokes, validating the system's potential as a G-Code generator for physical plotters.
+
+\section{Impact and Future Work}
+
+\subsection{Impact}
+This project serves as a comprehensive educational tool for robotics students. It visualizes abstract concepts—such as inverse kinematics, singularities, and PID control tuning—in an interactive, risk-free environment. Furthermore, the modular design allows it to serve as a prototyping platform for testing drawing algorithms before deployment on expensive physical manipulators.
+
+\subsection{Future Work}
+Several avenues exist for extending this simulation framework:
+\begin{itemize}
+    \item \textbf{Dynamics and Friction:} Currently, the arm draws ``in the air'' (0.01 units above the floor). Implementing friction interaction between the pen tip and a virtual paper surface would add realistic dynamics constraints.
+    \item \textbf{G-Code Interpretation:} Implementing a G-Code parser would allow the robot to plot complex drawings generated by third-party CAM software, moving beyond simple text and polygons.
+    \item \textbf{Path Optimization:} Implementing trapezoidal velocity profiles (look-ahead algorithms) would allow the robot to slow down approaching corners and accelerate on straight lines, optimizing the speed-accuracy trade-off.
+    \item \textbf{Hardware Integration:} The exported JSON trajectories could be streamed via Serial/UART to a microcontroller controlling a physical 3-DOF arm.
+        \item \textbf{Improved Lowercase and Punctuation:} Replace the current scaled-uppercase lowercase glyphs with handcrafted lowercase strokes (especially for descenders like \texttt{g,y,j,p,q}) and broaden the punctuation set for robust text rendering.
+        \item \textbf{URDF and Visual Fidelity:} Continue refining `planar\_arm.urdf` with improved collision geometry and visual materials (current edits use capsule links and explicit inertials to improve simulation stability and aesthetics).
+\end{itemize}
+
+\section{Conclusion}
+The Planar Robot Arm Writer project successfully demonstrates the integration of mathematical planning with physics-based execution. By implementing a custom vector font engine, an analytical IK solver, and a concurrent GUI architecture, the system provides a flexible and robust environment for robotic simulation. The experimental results confirm that while discrete physics simulation introduces artifacts like corner-cutting at high velocities, these can be effectively mitigated through tunable control parameters. Furthermore, the implementation of Z-biased rendering and high-contrast styling resolved graphical occlusion issues common in planar simulations, ensuring clear trajectory visualization. The resulting framework stands as a viable platform for algorithmic validation, educational demonstration, and trajectory generation for physical hardware.
+
+\section*{Acknowledgment}
+The authors would like to thank the Department of Artificial Intelligence at Amrita Vishwa Vidyapeetham for providing the resources and support necessary to complete this project.
+
+\begin{thebibliography}{00}
+\bibitem{b1} J. J. Craig, \textit{Introduction to Robotics: Mechanics and Control}, 3rd ed. Upper Saddle River, NJ, USA: Pearson Prentice Hall, 2005.
+\bibitem{b2} E. Coumans and Y. Bai, ``PyBullet, a Python module for physics simulation for games, robotics and machine learning,'' \url{http://pybullet.org}, 2016.
+\bibitem{b3} M. W. Spong, S. Hutchinson, and M. Vidyasagar, \textit{Robot Modeling and Control}. New York: Wiley, 2006.
+\bibitem{b4} B. Siciliano, L. Sciavicco, L. Villani, and G. Oriolo, \textit{Robotics: Modelling, Planning and Control}. Springer Science \& Business Media, 2010.
+\bibitem{b5} Python Software Foundation, ``tkinter — Python interface to Tcl/Tk,'' \url{https://docs.python.org/3/library/tkinter.html}.
+\end{thebibliography}
+
+\end{document}
